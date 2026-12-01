@@ -60,6 +60,7 @@ __CRT_UUID_DECL(IAudioMeterInformation, 0xc02216f6, 0x8c67, 0x4b5b,
 #include "SkinLibrary.hpp"
 #include "KeySoundPlayer.hpp"
 #include "../../shared/MusicPlayers.hpp"
+#include "Smtc.hpp"
 
 #ifndef AUDCLNT_S_NO_SINGLE_PROCESS
 #define AUDCLNT_S_NO_SINGLE_PROCESS static_cast<HRESULT>(0x0889000DL)
@@ -1406,9 +1407,13 @@ static std::string queryProcessExeBasenameUtf8(DWORD pid) {
     return utf8;
 }
 
-/// Detect audible playback strictly from a trusted dedicated music player session on an unmuted
-/// render endpoint. Always excludes KuroCat itself, system sounds, and arbitrary audio apps.
-static bool isTrustedMusicAppPlaying() {
+/// Headphones signal: an audio session on an unmuted render endpoint has a non-zero peak AND
+/// either (a) some app reports Playing to the system media controls (SMTC: music players,
+/// browsers), or (b) the session belongs to a listed music player that may not use SMTC
+/// (shared/music-players.json). Always excludes KuroCat itself and system sounds. An idle DAW
+/// is silent (peak 0) and does not register with SMTC.
+static bool isMediaAudiblyPlaying() {
+    const bool smtcPlaying = smtcAnyPlaying() == 1;
     IMMDeviceEnumerator* enumerator = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
@@ -1479,7 +1484,7 @@ static bool isTrustedMusicAppPlaying() {
                             if (!isSys && SUCCEEDED(pidHr) && pidHr != AUDCLNT_S_NO_SINGLE_PROCESS &&
                                 pid != 0 && pid != ownPid) {
                                 const std::string exeName = queryProcessExeBasenameUtf8(pid);
-                                isTrustedPlayer = kuro_music::isTrustedWindowsMusicExe(exeName);
+                                isTrustedPlayer = smtcPlaying || kuro_music::isTrustedWindowsMusicExe(exeName);
                             }
                             ctrl2->Release();
                         }
@@ -5980,7 +5985,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         while (!app.audioThreadStop.load(std::memory_order_relaxed)) {
             if (app.audioPollingEnabled.load(std::memory_order_relaxed)) {
                 double t = nowSeconds();
-                if (isTrustedMusicAppPlaying()) {
+                if (isMediaAudiblyPlaying()) {
                     if (sustainedSince == 0.0) sustainedSince = t;
                     lastPlayingSeen = t;
                     if ((t - sustainedSince) >= 0.8) {
