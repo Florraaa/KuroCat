@@ -28,7 +28,6 @@
 #include "CatRenderer.hpp"
 #include "SkinLibrary.hpp"
 #include "KeySoundPlayer.hpp"
-#include "../../shared/MusicPlayers.hpp"
 
 #include <sys/stat.h>
 #include <sys/file.h>
@@ -3127,24 +3126,9 @@ static gboolean onWindowStateEvent(GtkWidget*, GdkEventWindowState* ev, gpointer
     return FALSE;
 }
 
-static std::string readLinuxProcBasename(uint32_t pid) {
-    if (pid == 0) return {};
-    char exePath[PATH_MAX] = {};
-    const std::string linkPath = "/proc/" + std::to_string(pid) + "/exe";
-    const ssize_t n = readlink(linkPath.c_str(), exePath, sizeof(exePath) - 1);
-    if (n > 0) {
-        exePath[n] = '\0';
-        const char* slash = std::strrchr(exePath, '/');
-        return slash ? std::string(slash + 1) : std::string(exePath);
-    }
-    std::ifstream comm("/proc/" + std::to_string(pid) + "/comm");
-    std::string line;
-    if (std::getline(comm, line)) return line;
-    return {};
-}
-
-/// Detect playback strictly from a trusted dedicated music player exposing MPRIS over D-Bus.
-/// Excludes KuroCat itself and never falls back to whole-device ALSA/PipeWire occupancy.
+/// True when any MPRIS player other than KuroCat reports PlaybackStatus "Playing". This is
+/// Linux's system "Now Playing": music players and browsers (Chromium, Firefox) register while
+/// they play media; idle DAWs, calls and KuroCat's own sounds do not. No player list needed.
 static bool isMprisMusicPlaying() {
     static GDBusConnection* bus = nullptr;
     if (!bus) {
@@ -3185,31 +3169,6 @@ static bool isMprisMusicPlaying() {
         }
         if (ownerPid != 0 && ownerPid == ownPid) continue;
 
-        std::string desktopEntry;
-        {
-            GError* dErr = nullptr;
-            GVariant* dProp = g_dbus_connection_call_sync(
-                bus, name, "/org/mpris/MediaPlayer2", "org.freedesktop.DBus.Properties", "Get",
-                g_variant_new("(ss)", "org.mpris.MediaPlayer2", "DesktopEntry"),
-                G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NONE, 40, nullptr, &dErr);
-            if (dErr) {
-                g_error_free(dErr);
-            } else if (dProp) {
-                GVariant* inner = nullptr;
-                g_variant_get(dProp, "(v)", &inner);
-                if (inner) {
-                    if (g_variant_is_of_type(inner, G_VARIANT_TYPE_STRING)) {
-                        const gchar* s = g_variant_get_string(inner, nullptr);
-                        if (s) desktopEntry = s;
-                    }
-                    g_variant_unref(inner);
-                }
-                g_variant_unref(dProp);
-            }
-        }
-
-        const std::string procName = readLinuxProcBasename(ownerPid);
-        if (!kuro_music::isTrustedLinuxMprisPlayer(name, desktopEntry, procName)) continue;
 
         GError* pErr = nullptr;
         GVariant* prop = g_dbus_connection_call_sync(
