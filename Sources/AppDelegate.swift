@@ -51,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var musicLastPlayingSeen: CFTimeInterval = 0
     private var cachedMusicPlaying: Bool = false
     private let musicCheckQueue = DispatchQueue(label: "com.kurocat.musiccheck", qos: .utility)
+    /// Primary headphones signal: system Now Playing. The music-player list below is only the
+    /// fallback for when the adapter is missing or fails its self-test.
+    private let nowPlaying = NowPlayingMonitor()
     private let musicNotifLock = NSLock()
     /// Passive player playback state observed from DistributedNotificationCenter (zero permissions):
     /// key = canonical lowercase bundle ID (e.g. "com.apple.music", "com.spotify.client").
@@ -193,6 +196,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let wsnc = NSWorkspace.shared.notificationCenter
         workspaceMusicObservers.forEach { wsnc.removeObserver($0) }
         workspaceMusicObservers.removeAll()
+        nowPlaying.stop()
         // Quitting during launch because a newer copy is running: leave its stats alone.
         if isHandingOverToNewerCopy { return }
         renderTimer?.invalidate()
@@ -614,6 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func pollMusicStateIfNeeded(now: CFTimeInterval) {
         guard CatSettings.shared.autoHeadphonesOnMusic else {
+            nowPlaying.stop()
             if cachedMusicPlaying {
                 cachedMusicPlaying = false
                 musicAudioSustainedSince = 0
@@ -625,10 +630,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if now - lastMusicCheckTime < 0.9 { return }
         lastMusicCheckTime = now
 
+        nowPlaying.start()
         let passiveSnapshot = passiveStateSnapshot()
         musicCheckQueue.async { [weak self] in
             guard let self = self else { return }
-            let musicRunning = Self.isTrustedMusicAppPlaying(passiveStates: passiveSnapshot)
+            let musicRunning: Bool
+            switch self.nowPlaying.availability {
+            case .available: musicRunning = self.nowPlaying.isPlaying
+            case .unavailable: musicRunning = Self.isTrustedMusicAppPlaying(passiveStates: passiveSnapshot)
+            case .unknown: musicRunning = false  // self-test still running (first second after launch)
+            }
             DispatchQueue.main.async {
                 let playing: Bool
                 if musicRunning {

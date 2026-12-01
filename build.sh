@@ -98,6 +98,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/KeySound.swift"
     "$ROOT/Sources/CoatPatterns.swift"
     "$ROOT/Sources/OverlayWindow.swift"
+    "$ROOT/Sources/NowPlayingMonitor.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
 )
