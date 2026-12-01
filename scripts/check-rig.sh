@@ -20,6 +20,7 @@ else
     python3 "$ROOT/scripts/gen-rig.py" --check
 fi
 python3 "$ROOT/tests/rig/reference.py" --check
+python3 "$ROOT/scripts/gen-music-players.py" --check   # shared/music-players.json -> Swift + C++ blocks
 bash "$ROOT/scripts/sync-web-spec.sh" --check
 bash "$ROOT/scripts/sync-web-renderer.sh" --check
 
