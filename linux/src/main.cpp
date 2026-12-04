@@ -3426,19 +3426,24 @@ static std::thread g_musicPollerThread;
 static void startMusicPoller() {
     if (g_musicPollerRunning.exchange(true)) return;
     g_musicPollerThread = std::thread([]() {
+        // Same timing as macOS and Windows: on after 0.8 s of playing, off after 1.8 s without.
+        double sustainedSince = 0.0;
         double lastPlayingSeen = 0.0;
         while (g_musicPollerRunning.load()) {
             if (!g_musicCheckEnabled.load()) {
+                sustainedSince = 0.0;
                 lastPlayingSeen = 0.0;
                 g_musicPlayingCached.store(false);
             } else {
                 const double now = nowSeconds();
                 if (isMprisMusicPlaying()) {
+                    if (sustainedSince == 0.0) sustainedSince = now;
                     lastPlayingSeen = now;
-                    g_musicPlayingCached.store(true);
+                    if (now - sustainedSince >= 0.8) g_musicPlayingCached.store(true);
                 } else {
                     const bool wasPlaying = g_musicPlayingCached.load();
                     if (!wasPlaying || (now - lastPlayingSeen) >= 1.8) {
+                        sustainedSince = 0.0;
                         g_musicPlayingCached.store(false);
                     }
                 }
