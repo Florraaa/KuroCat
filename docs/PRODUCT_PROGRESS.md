@@ -43,7 +43,7 @@
    - 共享实现：`shared/UpdateVerify.hpp`（Windows / Linux），测试：`tests/update-verify/update_verify_test.cpp`。
 
 6. **【红线 · 提交前校验】**
-   - macOS 本地/CI 提交前必须通过：`bash scripts/check-rig.sh`、`bash scripts/check-skins.sh`、`bash scripts/check-eye-closure.sh`、`tests/skin-format/parse_test.cpp`、`tests/update-verify/update_verify_test.cpp`、`./build.sh`（需要 `cmake`）；改动耳机/音乐检测时另需 `scripts/gen-music-players.py --check` 与 `tests/music-players/music_players_test.cpp`。
+   - macOS 本地/CI 提交前必须通过：`bash scripts/check-rig.sh`、`bash scripts/check-skins.sh`、`bash scripts/check-eye-closure.sh`、`tests/skin-format/parse_test.cpp`、`tests/update-verify/update_verify_test.cpp`、`./build.sh`（需要 `cmake`）；改动耳机/音乐检测时另需 `scripts/gen-music-players.py --check`、`tests/music-players/music_players_test.cpp` 与 `tests/now-playing/main.swift`（macOS）。
    - 皮肤工坊提交前必须通过：`node scripts/validate-community.mjs`。
 
 ---
@@ -56,7 +56,7 @@
 | **P1** | 🟢 已纳入 v1.7.2 | **Wayland 桌面光标冻结与 Windows 布局重键（#110 / #112）**：Linux `XQueryPointer` 无子窗口（`child == 0`）时仍采纳变化的根坐标；Windows `pollAsyncFallback` 按前台线程 `HKL` 解析主键区 VK，避免 Colemak 等自定义布局出现重复键与持键提前释放。 | Linux / Windows | 已添加键盘回归，待原环境复测 |
 | **P1** | 🟢 已纳入 v1.7.2（待实机复测） | **跨不同 DPI 外接显示器拖拽时窗口弹回原屏（#94 / #97）**：Windows 拖拽跨越不同 DPI 显示器时，`WM_DPICHANGED` 不再调用 `applyWindowScaleAndPosition` 读取尚未保存的旧 `settings.posX/posY`；仅在 `obsCaptureMode == 2`（原生边框绿幕窗口）下按当前画布位置重算外框。 | Windows | PR [#104](https://github.com/chanke17/KuroCat/pull/104) |
 | **P2** | 🟡 已纳入 v1.7.2（待实机验证） | **密码框闭眼**：系统识别出密码框获得焦点时闭眼，并暂停按键动画、键帽提示、按键音效与今日击键/KPM 统计。 | macOS / Windows / Linux | PR [#107](https://github.com/chanke17/KuroCat/pull/107)；使用 Secure Event Input / 辅助功能、UI Automation 或 AT-SPI 焦点元数据（Linux 增加取消令牌与旧版注册签名回退）。 |
-| **P1** | 🟢 已纳入 v1.7.2（Windows / Linux 待实机验证） | **打开 GarageBand / Logic 即戴耳机；v1.7.1 起浏览器播放不再戴耳机**：根因是「输出流已打开」≠「正在播放」（DAW 空闲也常开音频引擎），v1.7.1 又用白名单把浏览器排除。现三端统一改为以系统「正在播放」为主信号：macOS 读取 Now Playing（内置 `third_party/mediaremote-adapter`，补充子进程生命周期管理）、Windows 读取 SMTC 并要求会话峰值 > 0、Linux 接受任意 MPRIS `Playing` 播放器；白名单（含汽水音乐 `com.soda.music`）降为兜底并收敛到 `shared/music-players.json` 单一来源。 | macOS / Windows / Linux | PR [#95](https://github.com/chanke17/KuroCat/pull/95) + PR [#106](https://github.com/chanke17/KuroCat/pull/106)；设计见 [music-detection-design.md](music-detection-design.md)；后续：DAW 前台时的「作曲」状态（新功能，未开始） |
+| **P1** | 🟢 已纳入 v1.7.2（Windows / Linux 待实机验证）；后续修复待合并 | **打开 GarageBand / Logic 即戴耳机；v1.7.1 起浏览器播放不再戴耳机**：根因是「输出流已打开」≠「正在播放」（DAW 空闲也常开音频引擎），v1.7.1 又用白名单把浏览器排除。**产品规则：系统媒体控制（播放/暂停键控制的对象）显示有 KuroCat 以外的内容正在播放，就戴耳机。** 三端分别读取 macOS Now Playing（内置 `third_party/mediaremote-adapter`，补充子进程生命周期管理）、Windows SMTC、Linux MPRIS；白名单（含汽水音乐 `com.soda.music`）只兜底不接入系统媒体控制的播放器，收敛到 `shared/music-players.json` 单一来源。v1.7.2 的 Windows 仍要求会话峰值 > 0，后续修复去掉该要求并修正 macOS 重启退避等问题（见「未发布」）。 | macOS / Windows / Linux | PR [#95](https://github.com/chanke17/KuroCat/pull/95) + PR [#106](https://github.com/chanke17/KuroCat/pull/106)；设计见 [music-detection-design.md](music-detection-design.md)；后续：DAW 前台时的「作曲」状态（新功能，未开始） |
 | **P2** | ✅ **已完成** | **README 与官网赞赏入口**：三语 README 加入赞赏码，官网中英文导航复用赞赏弹窗，图片宽度 260px。 | 文档 / 官网 | 使用作者提供的微信赞赏码 |
 | **P2** | 🟡 已纳入 v1.7.2（待 macOS / Linux 实机复测） | **拖到屏幕外沿扒住边缘只露眼睛**：上下左右四边同构，松手吸附边缘只露眼睛与双前爪，鼠标靠近探头、拖回约 46px 解锁；贴边期间暂停敲键/甩鼠标/生气/眩晕/躺下，点击判定与遮罩同步（已补齐 macOS 探头 Y 轴修正、Linux 动态输入区域/退出恢复与 HiDPI 离屏表面、三端 `scruff=0` 采样及旋转/翻转遮罩对齐，并保留 `windows/build.bat` 修复）。设置 → 互动可关闭，默认开启。 | macOS / Windows / Linux | PR [#103](https://github.com/chanke17/KuroCat/pull/103)；几何在 `shared/EdgePeek.hpp` 与 `Sources/EdgePeek.swift`，单测 `tests/edge-peek/edge_peek_test.cpp` |
 | **P1** | 🟢 已纳入 v1.7.0（待 Windows 实机复测） | **Windows 单次按键重复键帽（#75）**：按设备和来源隔离持键，关联跨源手势，释放后 Async 防重触发，清理拔除设备。 | Windows | PR [#88](https://github.com/chanke17/KuroCat/pull/88)；macOS C++17 回归、项目检查及构建、MinGW 编译通过；Windows 11 26H2 实机验证待完成 |
@@ -95,6 +95,13 @@
 ---
 
 ## 三、历史版本更新与 Bug 修复全量记录
+
+### 未发布（分支 `fix/headphones-follow-media-controls`）
+
+- **耳机规则落实与修复（#95 后续，三端）**：规则是系统媒体控制（播放/暂停键控制的对象）显示有 KuroCat 以外的内容正在播放，就戴耳机；三端统一为播放 0.8 秒后戴上、停止 1.8 秒后摘下。
+  - **Windows**：SMTC 报告有应用 Playing 即戴耳机，不再要求音量峰值（独占模式 / ASIO 播放时读不到峰值，v1.7.2 会漏戴）；不接入 SMTC 的白名单播放器仍需会话峰值 > 0。`combase.dll` 改为只从 System32 加载（Win7 上普通 `LoadLibraryW` 会先搜索 exe 所在目录）。
+  - **macOS**：`stream` 运行满 1 分钟后退出，2 秒后重启；1 分钟内退出则 2→60 秒翻倍退避，连续 3 次快速退出先重新自检（v1.7.2 中 `stream` 每次启动都会先输出一行，退避被重置为 2 秒，异常时会每 2 秒重启 perl）；自检失败 2 秒→10 分钟退避。Now Playing 显示为已暂停的 App，其输出流不再计入兜底检测；KuroCat 自身启动的进程（`com.chanke.kurocat.*`，如适配器测试客户端）不计入。关闭设置立即结束 `stream`（桌宠隐藏时同样生效）。被动播放通知的暂停否决此前因 bundle ID 大小写不一致（`com.apple.music` 与 `com.apple.Music`）从未生效，macOS 11–14.1 兜底也因此检测不到 Apple Music；现按小写比较。`build.sh` 签名后按应用内更新的同一标准校验（`--deep --strict --all-architectures`）。新增测试 `tests/now-playing/main.swift`（播放判定与退避，已接入 CI）。
+  - **Linux**：补上 0.8 秒确认延迟，与另外两端一致。
 
 ### `v1.7.2`（2026-12-03）
 
