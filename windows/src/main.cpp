@@ -1418,13 +1418,11 @@ static std::string queryProcessExeBasenameUtf8(DWORD pid) {
     return utf8;
 }
 
-/// Headphones signal: an audio session on an unmuted render endpoint has a non-zero peak AND
-/// either (a) some app reports Playing to the system media controls (SMTC: music players,
-/// browsers), or (b) the session belongs to a listed music player that may not use SMTC
-/// (shared/music-players.json). SMTC is not matched to a specific session: while anything
-/// reports Playing, any audible session counts. Always excludes KuroCat and system sounds.
-static bool isMediaAudiblyPlaying() {
-    const bool smtcPlaying = smtcState() == SmtcState::Playing;
+/// Fallback for players that don't report to the system media controls: does a listed music
+/// player (shared/music-players.json) have an audible session on an unmuted render endpoint? The
+/// exe name alone isn't proof of playback, so the session needs a non-zero peak. Always excludes
+/// KuroCat and system sounds.
+static bool isListedPlayerAudible() {
     IMMDeviceEnumerator* enumerator = nullptr;
     HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                   __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
@@ -1486,7 +1484,7 @@ static bool isMediaAudiblyPlaying() {
                     if (FAILED(sessionEnum->GetSession(i, &ctrl)) || !ctrl) continue;
                     AudioSessionState st = AudioSessionStateInactive;
                     if (SUCCEEDED(ctrl->GetState(&st)) && st == AudioSessionStateActive) {
-                        bool isMusicSession = false;
+                        bool isListedPlayer = false;
                         IAudioSessionControl2* ctrl2 = nullptr;
                         if (SUCCEEDED(ctrl->QueryInterface(__uuidof(IAudioSessionControl2), (void**)&ctrl2)) && ctrl2) {
                             const bool isSys = (ctrl2->IsSystemSoundsSession() == S_OK);
@@ -1494,12 +1492,11 @@ static bool isMediaAudiblyPlaying() {
                             const HRESULT pidHr = ctrl2->GetProcessId(&pid);
                             if (!isSys && SUCCEEDED(pidHr) && pidHr != AUDCLNT_S_NO_SINGLE_PROCESS &&
                                 pid != 0 && pid != ownPid) {
-                                isMusicSession = smtcPlaying ||
-                                                 kuro_music::isFallbackMusicExe(queryProcessExeBasenameUtf8(pid));
+                                isListedPlayer = kuro_music::isFallbackMusicExe(queryProcessExeBasenameUtf8(pid));
                             }
                             ctrl2->Release();
                         }
-                        if (isMusicSession) {
+                        if (isListedPlayer) {
                             bool sessionMuted = false;
                             float sessionVolume = 1.0f;
                             ISimpleAudioVolume* sVol = nullptr;
@@ -1533,6 +1530,12 @@ static bool isMediaAudiblyPlaying() {
     collection->Release();
     if (tempComInit) CoUninitialize();
     return found;
+}
+
+/// Headphones signal: some app reports Playing to the system media controls (SMTC: music players,
+/// browsers; KuroCat never registers), or a listed player that doesn't use SMTC is audible.
+static bool isMediaPlaying() {
+    return smtcAnyPlaying() || isListedPlayerAudible();
 }
 
 /// Twice per second: watchdog, fullscreen auto-hide, topmost re-assert, and UIPI detection.
@@ -7439,7 +7442,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         while (!app.audioThreadStop.load(std::memory_order_relaxed)) {
             if (app.audioPollingEnabled.load(std::memory_order_relaxed)) {
                 double t = nowSeconds();
-                if (isMediaAudiblyPlaying()) {
+                if (isMediaPlaying()) {
                     if (sustainedSince == 0.0) sustainedSince = t;
                     lastPlayingSeen = t;
                     if ((t - sustainedSince) >= 0.8) {

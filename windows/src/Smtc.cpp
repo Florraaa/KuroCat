@@ -47,7 +47,9 @@ ComPtr<IGlobalSystemMediaTransportControlsSessionManager> g_manager;
 enum class Load { Ok, Retry, Unsupported };
 
 Load loadStatics() {
-    static const HMODULE combase = LoadLibraryW(L"combase.dll");  // Windows 8+
+    // Windows 8+. System32 only: Windows 7 has no combase.dll, and a plain LoadLibraryW would then
+    // look in the exe's folder (DLL planting). Every Windows with combase.dll supports this flag.
+    static const HMODULE combase = LoadLibraryExW(L"combase.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!combase) return Load::Unsupported;
     auto getFactory = reinterpret_cast<RoGetActivationFactoryFn>(
         GetProcAddress(combase, "RoGetActivationFactory"));
@@ -93,12 +95,12 @@ IGlobalSystemMediaTransportControlsSessionManager* manager() {
 
 }  // namespace
 
-SmtcState smtcState() {
+bool smtcAnyPlaying() {
     IGlobalSystemMediaTransportControlsSessionManager* mgr = manager();
-    if (!mgr) return SmtcState::Unavailable;
+    if (!mgr) return false;
 
     ComPtr<IVectorView<GlobalSystemMediaTransportControlsSession*>> sessions;
-    if (FAILED(mgr->GetSessions(&sessions)) || !sessions) return SmtcState::Idle;
+    if (FAILED(mgr->GetSessions(&sessions)) || !sessions) return false;
     unsigned int count = 0;
     sessions->get_Size(&count);
     for (unsigned int i = 0; i < count; ++i) {
@@ -108,10 +110,10 @@ SmtcState smtcState() {
         if (FAILED(session->GetPlaybackInfo(&playback)) || !playback) continue;
         GlobalSystemMediaTransportControlsSessionPlaybackStatus st{};
         if (SUCCEEDED(playback->get_PlaybackStatus(&st)) && static_cast<int>(st) == kPlaybackStatusPlaying) {
-            return SmtcState::Playing;
+            return true;
         }
     }
-    return SmtcState::Idle;
+    return false;
 }
 
 void smtcShutdown() {
@@ -122,7 +124,7 @@ void smtcShutdown() {
 
 #else  // MinGW: no WinRT ABI headers; callers fall back to the music-player list.
 
-SmtcState smtcState() { return SmtcState::Unavailable; }
+bool smtcAnyPlaying() { return false; }
 void smtcShutdown() {}
 
 #endif
