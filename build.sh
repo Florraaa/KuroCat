@@ -196,6 +196,9 @@ else
     fi
     sign_bundle -
 fi
+# The in-app updater only installs a new app that passes this same check (all architectures,
+# strict, nested code: the bundled adapter), so fail here rather than in users' updates.
+codesign --verify --deep --strict --all-architectures "$APP_BUNDLE"
 echo "==> Designated requirement (what macOS uses to recognise KuroCat across updates):"
 codesign -d -r- "$APP_BUNDLE" 2>&1 | grep -i designated || true
 
