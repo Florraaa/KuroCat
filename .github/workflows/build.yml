@@ -134,6 +134,9 @@ jobs:
       - name: Test music-player fallback list (shared/music-players.json -> generated blocks)
         run: python3 scripts/gen-music-players.py --check && c++ -std=c++17 -O2 -Wall -Wextra -I shared tests/music-players/music_players_test.cpp -o "$RUNNER_TEMP/music_players_test" && "$RUNNER_TEMP/music_players_test"
 
+      - name: Test Now Playing rule and restart backoff (Sources/NowPlayingMonitor.swift)
+        run: swiftc -O Sources/NowPlayingMonitor.swift tests/now-playing/main.swift -o "$RUNNER_TEMP/now_playing_test" && "$RUNNER_TEMP/now_playing_test"
+
       # macOS remembers Input Monitoring permission by code signature. Signing every release with the
       # same certificate (created once by scripts/create-macos-signing-cert.sh) keeps the permission
       # across updates; ad-hoc builds force users to re-grant it after every update.

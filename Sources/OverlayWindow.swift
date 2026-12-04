@@ -1626,6 +1626,7 @@ private final class KuroTabBarView: NSView {
 /// Consolidated KuroCat Preferences window (warm light/dark adaptive cards, 3 tabs, releases contentView on close).
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     var onSettingsChanged: (() -> Void)?
+    var onAutoHeadphonesChanged: (() -> Void)?
     var onScaleChanged: ((CGFloat) -> Void)?
     var onResetPoseAndPosition: (() -> Void)?
     var onOpenDressingRoom: (() -> Void)?
@@ -2595,6 +2596,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onToggleAutoHeadphones() {
         CatSettings.shared.autoHeadphonesOnMusic = (autoHeadphonesSwitch?.isOn == true)
+        onAutoHeadphonesChanged?()
     }
 
     @objc private func onOBSSelected() {

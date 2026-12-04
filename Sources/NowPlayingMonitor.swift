@@ -5,10 +5,50 @@ import Darwin
 /// `third_party/mediaremote-adapter` (`/usr/bin/perl` loads its framework; works on 15.4+, no prompt).
 /// Music players and browsers register while they play; idle DAWs, calls and KuroCat do not.
 ///
-/// `start()` runs the adapter's self-test, then keeps one `stream` process alive. `isPlaying` is
-/// false whenever that stream isn't running (self-test pending or failed, stream restarting).
-/// Every failure is retried with backoff, so a slow first self-test right after login is not final.
+/// `start()` runs the adapter's self-test, then keeps one `stream` process alive. `state` reads
+/// "nothing playing" whenever that stream isn't running (self-test pending or failed, stream
+/// restarting). Every failure is retried with backoff (`Backoff`), so a slow first self-test right
+/// after login is not final.
 final class NowPlayingMonitor {
+    /// What the system Now Playing entry says.
+    struct State: Equatable {
+        var playing = false
+        /// The entry's bundle IDs (lowercased: the app and its parent) while it reports paused or
+        /// stopped. Callers use them to veto weaker signals for that app.
+        var pausedAppIDs: [String] = []
+    }
+
+    /// Retry delays for the adapter. A stream that stays up for a minute counts as healthy and
+    /// resets its delay; one that exits sooner doubles it (2 s up to 60 s), and three quick exits in
+    /// a row re-run the self-test first. Failed self-tests back off separately (2 s up to 10 min).
+    struct Backoff {
+        private var streamDelay: TimeInterval = 2
+        private var selfTestDelay: TimeInterval = 2
+        private var quickExits = 0
+
+        mutating func streamExited(ranFor: TimeInterval) -> (delay: TimeInterval, retest: Bool) {
+            if ranFor >= 60 {
+                streamDelay = 2
+                quickExits = 0
+            } else {
+                quickExits += 1
+            }
+            let delay = streamDelay
+            streamDelay = min(streamDelay * 2, 60)
+            let retest = quickExits >= 3
+            if retest { quickExits = 0 }
+            return (delay, retest)
+        }
+
+        mutating func selfTestFailed() -> TimeInterval {
+            let delay = selfTestDelay
+            selfTestDelay = min(selfTestDelay * 2, 600)
+            return delay
+        }
+
+        mutating func selfTestPassed() { selfTestDelay = 2 }
+    }
+
     private static let paths: (script: String, framework: String, testClient: String)? = {
         let b = Bundle.main
         guard let script = b.url(forResource: "mediaremote-adapter", withExtension: "pl"),
@@ -26,20 +66,19 @@ final class NowPlayingMonitor {
     private var wanted = false
     private var testProcess: Process?
     private var stream: Process?
-    private var playing = false
+    private var current = State()
 
     // Only touched on `queue`.
     private var verified = false             // self-test passed and the stream has not proven broken since
-    private var retryDelay: TimeInterval = 2
+    private var backoff = Backoff()
     private var retryPending = false
-    private var silentExits = 0              // consecutive stream exits before any output
-    private var streamProducedOutput = false
+    private var streamStartedAt: TimeInterval = 0
     private var lineBuffer = Data()
 
-    /// True while some app other than KuroCat reports active playback.
-    var isPlaying: Bool {
+    /// The current Now Playing state; empty while the stream isn't running.
+    var state: State {
         lock.lock(); defer { lock.unlock() }
-        return playing
+        return current
     }
 
     /// Idempotent. Safe to call every poll.
@@ -59,7 +98,7 @@ final class NowPlayingMonitor {
         let test = testProcess
         testProcess = nil
         stream = nil
-        playing = false
+        current = State()
         lock.unlock()
         if let proc { Self.terminate(proc) }
         if let test { Self.terminate(test) }
@@ -71,6 +110,28 @@ final class NowPlayingMonitor {
         DispatchQueue.global().asyncAfter(deadline: .now() + 1) {
             if proc.isRunning { kill(proc.processIdentifier, SIGKILL) }
         }
+    }
+
+    /// One `stream --no-diff` line (`{"type":"data","diff":false,"payload":{...}}`) as a state, or
+    /// nil if it isn't JSON. `--no-diff` makes every line the full current state; an empty payload
+    /// means nothing is playing. Playing means `playing == true` and, if the app reports a rate,
+    /// `playbackRate > 0` (Safari sends `playing: true, playbackRate: 0` right after a pause).
+    /// Muted media still counts. KuroCat and anything it launches (`<own ID>.*`, such as the
+    /// adapter's test client) are ignored.
+    static func state(fromLine line: Data, ownBundleID: String) -> State? {
+        guard !line.isEmpty,
+              let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return nil }
+        guard let p = obj["payload"] as? [String: Any] else { return State() }
+        let ids = [p["bundleIdentifier"], p["parentApplicationBundleIdentifier"]]
+            .compactMap { ($0 as? String)?.lowercased() }
+            .filter { !$0.isEmpty }
+        if !ownBundleID.isEmpty,
+           ids.contains(where: { $0 == ownBundleID || $0.hasPrefix(ownBundleID + ".") }) {
+            return State()
+        }
+        var playing = (p["playing"] as? Bool) == true
+        if let rate = p["playbackRate"] as? Double, rate <= 0 { playing = false }
+        return State(playing: playing, pausedAppIDs: playing ? [] : ids)
     }
 
     // MARK: - Private (all on `queue` unless noted)
@@ -85,18 +146,18 @@ final class NowPlayingMonitor {
         guard withLock({ wanted && stream == nil }) else { return }
         if !verified {
             verified = runSelfTest()
-            guard verified else { return scheduleAttempt(maxDelay: 600) }
-            retryDelay = 2
+            guard verified else { return scheduleAttempt(in: backoff.selfTestFailed()) }
+            backoff.selfTestPassed()
         }
         launchStream()
     }
 
-    private func scheduleAttempt(maxDelay: TimeInterval) {
+    /// At most one retry is pending; `delay` is only evaluated (and the backoff advanced) when this
+    /// call schedules one.
+    private func scheduleAttempt(in delay: @autoclosure () -> TimeInterval) {
         guard !retryPending else { return }
         retryPending = true
-        let delay = min(retryDelay, maxDelay)
-        retryDelay = min(delay * 2, maxDelay)
-        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+        queue.asyncAfter(deadline: .now() + delay()) { [weak self] in
             guard let self else { return }
             self.retryPending = false
             self.attempt()
@@ -155,27 +216,24 @@ final class NowPlayingMonitor {
             try proc.run()
         } catch {
             verified = false
-            scheduleAttempt(maxDelay: 600)
+            scheduleAttempt(in: backoff.selfTestFailed())
             return
         }
         stream = proc
+        streamStartedAt = ProcessInfo.processInfo.systemUptime
         lineBuffer.removeAll()
-        streamProducedOutput = false
     }
 
     private func streamExited(_ finished: Process) {
         lock.lock()
         guard stream === finished else { lock.unlock(); return }  // stopped on purpose
         stream = nil
-        playing = false
+        current = State()
         let restart = wanted
         lock.unlock()
-        silentExits = streamProducedOutput ? 0 : silentExits + 1
-        if silentExits >= 3 {  // e.g. a macOS update closed the route: self-test again before relaunching
-            silentExits = 0
-            verified = false
-        }
-        if restart { scheduleAttempt(maxDelay: 60) }
+        let exit = backoff.streamExited(ranFor: ProcessInfo.processInfo.systemUptime - streamStartedAt)
+        if exit.retest { verified = false }  // e.g. a macOS update closed the route: self-test before relaunching
+        if restart { scheduleAttempt(in: exit.delay) }
     }
 
     /// Ignores output from a stream that has since been stopped or replaced.
@@ -190,23 +248,7 @@ final class NowPlayingMonitor {
     }
 
     private func handle(_ line: Data, from proc: Process) {
-        guard !line.isEmpty,
-              let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
-        retryDelay = 2  // stream is healthy
-        streamProducedOutput = true
-        // `--no-diff`: every update is the full current state; a missing/null payload = nothing playing.
-        let now = Self.isActivePlayback(obj["payload"] as? [String: Any], ownBundleID: ownBundleID)
-        withLock { if stream === proc { playing = now } }
-    }
-
-    /// Playing only when `playing == true` and the rate (if reported) is above zero. Safari was seen
-    /// sending `playing: true, playbackRate: 0` right after pausing. Muted media still counts.
-    private static func isActivePlayback(_ payload: [String: Any]?, ownBundleID: String) -> Bool {
-        guard let p = payload, (p["playing"] as? Bool) == true else { return false }
-        if let rate = p["playbackRate"] as? Double, rate <= 0 { return false }
-        let ids = [p["bundleIdentifier"], p["parentApplicationBundleIdentifier"]]
-            .compactMap { ($0 as? String)?.lowercased() }
-        if !ownBundleID.isEmpty && ids.contains(ownBundleID) { return false }
-        return true
+        guard let now = Self.state(fromLine: line, ownBundleID: ownBundleID) else { return }
+        withLock { if stream === proc { current = now } }
     }
 }

@@ -482,15 +482,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         musicNotifLock.lock()
         let snapshot = passivePlayerPlaying
         musicNotifLock.unlock()
+        guard !snapshot.isEmpty else { return [:] }
         // Drop entries whose app has already exited (belt-and-suspenders alongside workspace hooks).
-        var cleaned: [String: Bool] = [:]
-        for (bundleID, isPlaying) in snapshot {
-            let stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
-            if stillRunning {
-                cleaned[bundleID] = isPlaying
-            }
-        }
-        return cleaned
+        // Keys are lowercase but bundle-ID lookups are case-sensitive ("com.apple.Music"), so compare
+        // against the running apps' IDs lowercased.
+        let running = Set(NSWorkspace.shared.runningApplications.compactMap { $0.bundleIdentifier?.lowercased() })
+        return snapshot.filter { running.contains($0.key) }
     }
 
     /// Fallback check: is a player from the list actively outputting audio?
@@ -574,7 +571,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         if !ownBid.isEmpty && bid.lowercased() == ownBid { continue }
 
                         if let canonical = matchedMusicBundleID(bid) {
-                            // If passive playback notifications explicitly tell us this player is
+                            // If Now Playing or a passive playback notification says this player is
                             // paused/stopped (some players keep an output stream open with silence),
                             // veto the false positive.
                             if passiveStates[canonical] == false { continue }
@@ -615,13 +612,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastMusicCheckTime = now
 
         nowPlaying.start()
-        let passiveSnapshot = passiveStateSnapshot()
+        let nowPlayingState = nowPlaying.state
+        var passiveStates = passiveStateSnapshot()
+        // Now Playing says this app is paused, so its open output stream doesn't count (some players
+        // keep one open while paused).
+        for id in nowPlayingState.pausedAppIDs {
+            if let canonical = Self.matchedMusicBundleID(id) { passiveStates[canonical] = false }
+        }
+        let passiveSnapshot = passiveStates
         musicCheckQueue.async { [weak self] in
             guard let self = self else { return }
             // The list is checked too, as on Windows: Now Playing shows one app at a time (a paused
             // Safari video can hide a playing Spotify) and reads false while the adapter is starting,
             // restarting or broken.
-            let mediaPlaying = self.nowPlaying.isPlaying
+            let mediaPlaying = nowPlayingState.playing
                 || Self.isFallbackMusicAppPlaying(passiveStates: passiveSnapshot)
             DispatchQueue.main.async {
                 let playing: Bool
@@ -1110,6 +1114,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettingsWindow() {
         if settingsWindow == nil {
             let ctrl = SettingsWindowController()
+            ctrl.onAutoHeadphonesChanged = { [weak self] in
+                // Polling stops the stream too, but polling pauses while the pet is hidden.
+                if !CatSettings.shared.autoHeadphonesOnMusic { self?.nowPlaying.stop() }
+            }
             ctrl.onSettingsChanged = { [weak self] in
                 self?.wakeToActive(immediateRedraw: true)
                 self?.dressingRoom?.refresh()
